@@ -80,6 +80,22 @@ function checkoutPaymentPanel(j,q){
  const title=document.createElement("strong"),note=document.createElement("p"),pay=document.createElement("button"),check=document.createElement("button");
  title.textContent="Payment · "+new Intl.NumberFormat("en-IE",{style:"currency",currency:q.currency}).format(q.amount_cents/100);
  note.textContent="Checking payment availability…";note.setAttribute("role","status");pay.type=check.type="button";pay.textContent="Pay securely with Stripe";check.textContent="Check payment status";check.className="secondary";pay.disabled=true;panel.append(title,note,pay,check);
+ const receipt=document.createElement("button"),receiptNote=document.createElement("p"),receiptLink=document.createElement("a");
+ receipt.type="button";receipt.className="secondary";receipt.textContent="View / download payment receipt";receipt.hidden=true;
+ receiptNote.setAttribute("role","status");receiptNote.hidden=true;receiptLink.hidden=true;receiptLink.target="_blank";receiptLink.rel="noopener noreferrer";receiptLink.textContent="Open your Stripe receipt";
+ panel.append(receipt,receiptNote,receiptLink);
+ receipt.onclick=async()=>{
+  if(receipt.disabled||!confirmed)return;
+  receipt.disabled=true;receiptNote.hidden=false;receiptNote.textContent="Retrieving your verified Stripe receipt…";receiptLink.hidden=true;receiptLink.removeAttribute("href");
+  const tab=window.open("about:blank","_blank");if(tab)tab.opener=null;
+  try{
+   const d=await call("receipt"),url=new URL(d.receiptUrl);
+   if(!["paid_live","paid_test"].includes(d.state)||url.origin!=="https://pay.stripe.com"||url.username||url.password||!url.pathname.startsWith("/receipts/"))throw Error("Receipt could not be verified.");
+   receiptLink.href=url.href;
+   receiptNote.textContent="Your Stripe receipt is ready. Save or print it from the receipt page.";
+   if(tab&&!tab.closed)tab.location.replace(url.href);else receiptLink.hidden=false;
+  }catch(e){if(tab&&!tab.closed)tab.close();receiptNote.textContent=e.message||"Receipt unavailable. Please try again or contact us."}finally{receipt.disabled=false}
+ };
  async function call(action){
   if(!token)throw Error("Sign in again.");
   const r=await fetch(base+"/functions/v1/rs-stripe-checkout-live",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({action,jobId:j.id,quoteId:q.id}),credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
@@ -88,7 +104,7 @@ function checkoutPaymentPanel(j,q){
  let busy=false,confirmed=false;
  function display(d){
   pay.disabled=true;
-  if(d.state==="paid_live"){confirmed=true;note.textContent="Thank you for your payment. Stripe has verified your payment. Checking secure document access now.";pay.hidden=true;check.hidden=true;const card=panel.closest(".job");if(card){const pill=card.querySelector(".job-status");if(pill)pill.textContent=j.page_count+" pages · Payment verified";const stage=card.querySelectorAll(".progress span")[3];if(stage){stage.textContent="Paid";stage.classList.add("done")}const docs=card.querySelector("[data-document-panel]");if(docs)docs.dispatchEvent(new Event("rs-payment-confirmed"))}}
+  if(d.state==="paid_live"){confirmed=true;note.textContent="Thank you for your payment. Stripe has verified your payment. Checking secure document access now.";pay.hidden=true;check.hidden=true;receipt.hidden=false;const card=panel.closest(".job");if(card){const pill=card.querySelector(".job-status");if(pill)pill.textContent=j.page_count+" pages · Payment verified";const stage=card.querySelectorAll(".progress span")[3];if(stage){stage.textContent="Paid";stage.classList.add("done")}const docs=card.querySelector("[data-document-panel]");if(docs)docs.dispatchEvent(new Event("rs-payment-confirmed"))}}
   else if(d.state==="retry_ready"||d.state==="open"){note.textContent=d.state==="open"?"Checkout is available. You can resume your existing payment.":"Your approved quotation is ready for payment.";pay.disabled=false}
   else{note.textContent="Payment is not confirmed or requires staff review. Contact our team before retrying."}
  }
