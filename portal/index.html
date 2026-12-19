@@ -43,7 +43,8 @@ function liveDocumentPanel(j,q){
  title.textContent="Secure document transfer";note.textContent="Available only after payment and secure intake are confirmed.";note.setAttribute("role","status");
  check.type=upload.type="button";check.textContent="Refresh document status";check.className="document-refresh";file.type="file";file.accept=".pdf,application/pdf";file.multiple=true;file.setAttribute("aria-label","Choose PDF documents");file.disabled=upload.disabled=true;upload.textContent="Send PDFs securely";
  panel.append(title,note,check,list,file,upload);
- let able=false,busy=false;
+ let able=false,busy=false,refreshPending=false;
+ panel.addEventListener("rs-payment-confirmed",()=>{if(busy)refreshPending=true;else check.click()});
  async function call(action,extra={},body,filename){
   if(!token)throw Error("Sign in again.");
   const params=new URLSearchParams({action,job:j.id,quote:q.id,...extra});const headers={Authorization:"Bearer "+token};
@@ -54,7 +55,7 @@ function liveDocumentPanel(j,q){
  }
  function sync(){file.disabled=upload.disabled=busy||!able;check.disabled=busy}
  function render(d){able=d.payment==="paid_live"&&d.canUploadOriginal===true;list.replaceChildren();for(const f of d.files||[]){const li=document.createElement("li");li.textContent=f.name+" — "+f.state;if(f.kind==="redacted"&&f.state==="released"){const b=document.createElement("button");b.type="button";b.textContent="Download completed PDF";b.onclick=async()=>{if(busy)return;busy=true;sync();try{const blob=await call("download_redacted",{slot:String(f.slot)});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=j.reference+"-redacted-"+f.slot+".pdf";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}catch(e){note.textContent=e.message}finally{busy=false;sync()}};li.append(" ",b)}list.append(li)}note.textContent=able?"Upload up to 10 PDFs, 10 MB per file. Documents are quarantined for safety review before staff access.":"No additional uploads currently available.";sync()}
- check.onclick=async()=>{if(busy)return;busy=true;able=false;sync();try{render(await call("check"))}catch(e){note.textContent=e.message;list.replaceChildren()}finally{busy=false;sync()}};
+ check.onclick=async()=>{if(busy)return;busy=true;able=false;sync();try{render(await call("check"))}catch(e){note.textContent=e.message;list.replaceChildren()}finally{busy=false;sync();if(refreshPending){refreshPending=false;check.click()}}};
  upload.onclick=async()=>{if(busy||!able)return;const files=Array.from(file.files||[]);if(!files.length||files.length>10||files.some(f=>!f.name.toLowerCase().endsWith(".pdf")||f.size===0||f.size>10485760)){note.textContent="Choose up to 10 PDFs, each no larger than 10 MB.";return}busy=true;sync();try{for(const f of files)await call("upload_original",{},f,f.name);file.value="";render(await call("check"));note.textContent="Files received in quarantine for safety review."}catch(e){able=false;note.textContent=e.message+" Refresh status before retrying."}finally{busy=false;sync()}};
  return panel;
 }
@@ -71,22 +72,54 @@ function checkoutPaymentPanel(j,q){
  let busy=false,confirmed=false;
  function display(d){
   pay.disabled=true;
-  if(d.state==="paid_live"){confirmed=true;note.textContent="Payment verified by Stripe. Our team will confirm document intake.";pay.hidden=true;check.hidden=true;const card=panel.closest(".job");if(card){const pill=card.querySelector(".job-status");if(pill)pill.textContent=j.page_count+" pages · Payment verified";const stage=card.querySelectorAll(".progress span")[3];if(stage){stage.textContent="Paid";stage.classList.add("done")}const refresh=card.querySelector("[data-document-panel] .document-refresh");if(refresh&&!refresh.disabled)refresh.click()}}
+  if(d.state==="paid_live"){confirmed=true;note.textContent="Thank you for your payment. Stripe has verified your payment. Checking secure document access now.";pay.hidden=true;check.hidden=true;const card=panel.closest(".job");if(card){const pill=card.querySelector(".job-status");if(pill)pill.textContent=j.page_count+" pages · Payment verified";const stage=card.querySelectorAll(".progress span")[3];if(stage){stage.textContent="Paid";stage.classList.add("done")}const docs=card.querySelector("[data-document-panel]");if(docs)docs.dispatchEvent(new Event("rs-payment-confirmed"))}}
   else if(d.state==="retry_ready"||d.state==="open"){note.textContent=d.state==="open"?"Checkout is available. You can resume your existing payment.":"Your approved quotation is ready for payment.";pay.disabled=false}
   else{note.textContent="Payment is not confirmed or requires staff review. Contact our team before retrying."}
  }
  check.onclick=async()=>{if(busy||confirmed)return;busy=true;check.disabled=pay.disabled=true;try{const d=await call("check");if(!d.keyConfigured)throw Error("Payment service unavailable");display(d.state==="open"||d.state==="paid_live"?await call("status"):d)}catch(e){note.textContent=e.message;pay.disabled=true}finally{busy=false;check.disabled=false}};
- pay.onclick=async()=>{if(busy||confirmed)return;busy=true;pay.disabled=check.disabled=true;try{const d=await call("start");if(d.state==="paid_live"){display(d);return}const url=new URL(d.url);if(d.state!=="open"||url.origin!=="https://checkout.stripe.com"||url.username||url.password)throw Error("Checkout not confirmed");location.assign(url.href)}catch(e){note.textContent=e.message;pay.disabled=true}finally{busy=false;check.disabled=false}};
+ pay.onclick=async()=>{if(busy||confirmed)return;busy=true;pay.disabled=check.disabled=true;try{const d=await call("start");if(d.state==="paid_live"){display(d);return}const url=new URL(d.url);if(d.state!=="open"||url.origin!=="https://checkout.stripe.com"||url.username||url.password)throw Error("Checkout not confirmed");rememberCheckoutReturn(j.id);location.assign(url.href)}catch(e){note.textContent=e.message;pay.disabled=true}finally{busy=false;check.disabled=false}};
  setTimeout(()=>{if(panel.isConnected&&token)check.click()},0);
  return panel;
 }
-function clear(){token=null;customerRecords=[];customerSelected=null;customerFilter="all";customerPage=0;$("customerRows").replaceChildren();$("customerSearch").value="";for(const b of document.querySelectorAll("[data-cfilter]"))b.classList.toggle("active",b.dataset.cfilter==="all");$("customerListTitle").textContent="My jobs & documents";customerList();$("pw").value="";$("email").value="";$("signedInEmail").textContent="";$("jobs").replaceChildren();$("dashboard").hidden=true;$("newJobPanel").hidden=true;$("jobForm").reset();$("login").hidden=false}
-$("loginForm").addEventListener("submit",async e=>{e.preventDefault();if(token)return;const email=$("email").value.trim();$("submit").disabled=true;status("Signing in…");try{const result=await request("/auth/v1/token?grant_type=password","POST",{email,password:$("pw").value});$("pw").value="";token=result.access_token;const m=await request("/rest/v1/rs_portal_members?select=enabled,member_role");if(m.length!==1||!m[0].enabled||m[0].member_role!=="customer")throw Error("Account not approved.");const enrolled=await request("/rest/v1/rs_live_customer_enrollment?select=enabled");if(enrolled.length!==1||!enrolled[0].enabled)throw Error("Production account not approved.");const p=await request("/rest/v1/rs_customer_profiles?select=full_name");if(p.length!==1)throw Error("Profile unavailable.");if(result.user?.email?.toLowerCase()!==email.toLowerCase())throw Error("Account identity mismatch.");$("welcome").textContent="Welcome, "+p[0].full_name;$("signedInEmail").textContent="Signed in as: "+result.user.email;await loadJobs();$("login").hidden=true;$("dashboard").hidden=false;status("Signed in securely. Your own jobs are loaded.");const n=Number(new URLSearchParams(location.search).get("pages"));if(Number.isInteger(n)&&n>=1&&n<=100000){$("pages").value=String(n);$("newJobPanel").hidden=false;updateEstimate()}}catch(err){if(token){try{await request("/auth/v1/logout?scope=local","POST")}catch{}}clear();status("Sign-in or access check failed. Check your credentials or contact the administrator.")}finally{$("submit").disabled=false}});
+const returnStorageKey="rs.checkout-return.v1";
+let returnJob=null;
+function rememberCheckoutReturn(jobId){
+ try{sessionStorage.setItem(returnStorageKey,JSON.stringify({jobId,token,until:Date.now()+10*60*1000}))}catch{/* sign-in fallback */}
+}
+function clearCheckoutReturn(){try{sessionStorage.removeItem(returnStorageKey)}catch{}}
+function clear(){clearCheckoutReturn();token=null;customerRecords=[];customerSelected=null;customerFilter="all";customerPage=0;$("customerRows").replaceChildren();$("customerSearch").value="";for(const b of document.querySelectorAll("[data-cfilter]"))b.classList.toggle("active",b.dataset.cfilter==="all");$("customerListTitle").textContent="My jobs & documents";customerList();$("pw").value="";$("email").value="";$("signedInEmail").textContent="";$("jobs").replaceChildren();$("dashboard").hidden=true;$("newJobPanel").hidden=true;$("jobForm").reset();$("login").hidden=false}
+async function finishCustomerSignIn(user){
+ if(!user?.email||!user.email_confirmed_at||user.is_anonymous!==false)throw Error("Verified email required.");
+ const m=await request("/rest/v1/rs_portal_members?select=enabled,member_role");if(m.length!==1||!m[0].enabled||m[0].member_role!=="customer")throw Error("Account not approved.");const enrolled=await request("/rest/v1/rs_live_customer_enrollment?select=enabled");if(enrolled.length!==1||!enrolled[0].enabled)throw Error("Production account not approved.");const p=await request("/rest/v1/rs_customer_profiles?select=full_name");if(p.length!==1)throw Error("Profile unavailable.");
+ $("welcome").textContent="Welcome, "+p[0].full_name;
+ $("signedInEmail").textContent="Signed in as: "+user.email;
+ await loadJobs();$("login").hidden=true;$("dashboard").hidden=false;
+ status("Signed in securely. Your own jobs are loaded.");
+ if(returnJob){openCustomerJob(returnJob);returnJob=null;}
+ const n=Number(new URLSearchParams(location.search).get("pages"));if(Number.isInteger(n)&&n>=1&&n<=100000){$("pages").value=String(n);$("newJobPanel").hidden=false;updateEstimate()}
+}
+$("loginForm").addEventListener("submit",async e=>{e.preventDefault();if(token)return;const email=$("email").value.trim();$("submit").disabled=true;status("Signing in…");try{const result=await request("/auth/v1/token?grant_type=password","POST",{email,password:$("pw").value});$("pw").value="";token=result.access_token;if(result.user?.email?.toLowerCase()!==email.toLowerCase())throw Error("Account identity mismatch.");await finishCustomerSignIn(result.user)}catch(err){if(token){try{await request("/auth/v1/logout?scope=local","POST")}catch{}}clear();status("Sign-in or access check failed. Check your credentials or contact the administrator.")}finally{$("submit").disabled=false}});
+async function resumeCheckoutReturn(){
+ const query=new URLSearchParams(location.search),mode=query.get("payment");
+ let saved;try{saved=JSON.parse(sessionStorage.getItem(returnStorageKey)||"null")}catch{}finally{clearCheckoutReturn()}
+ if(!["return","cancelled"].includes(mode))return;
+ if(saved&&/^[a-f0-9-]{36}$/.test(saved.jobId))returnJob=saved.jobId;
+ if(!saved||!returnJob||typeof saved.token!=="string"||!Number.isFinite(saved.until)||saved.until<Date.now()){
+  status("Sign in to check your payment and continue to your documents.");return;
+ }
+ $("submit").disabled=true;status("Returning securely from Stripe…");
+ try{token=saved.token;const user=await request("/auth/v1/user");await finishCustomerSignIn(user);
+ status(mode==="cancelled"?"Checkout cancelled. Check your payment status before retrying.":"Checking your payment with Stripe. Document upload unlocks only after verification.");
+ const url=new URL(location.href);url.searchParams.delete("payment");history.replaceState(null,"",url);
+ }catch{clear();status("Sign in again to check your payment and continue to your documents.")}finally{$("submit").disabled=false}
+}
 $("jobForm").addEventListener("submit",async e=>{e.preventDefault();if(!token)return;const type=$("doc").value.trim(),pages=Number($("pages").value);if(!type||type.length>120||!Number.isInteger(pages)||pages<1||pages>100000)return;const cats=[...document.querySelectorAll('input[name="redactCategory"]:checked')].map(x=>x.value),retain=$("retain").value.trim(),extra=$("requirements").value.trim();const combined=[cats.length?"Remove: "+cats.join(", "):"",retain?"Retain: "+retain:"",extra?"Additional instructions: "+extra:""].filter(Boolean).join(" | ")||null;if(combined&&combined.length>500){status("Please shorten the instructions to 500 characters in total.");return}$("create").disabled=true;try{await request("/rest/v1/rs_jobs","POST",{document_type:type,page_count:pages,preferred_deadline:$("deadline").value||null,requirements:combined});await loadJobs();$("jobForm").reset();$("newJobPanel").hidden=true;updateEstimate();status("✓ Quotation request received. Your job is listed below. No payment or file upload is required yet. Email notification is not yet available.")}catch{status("Job could not be saved or reloaded.")}finally{$("create").disabled=false}});
 $("logout").addEventListener("click",async()=>{try{await request("/auth/v1/logout?scope=local","POST");status("Signed out.")}catch{status("Local session cleared; server sign-out could not be confirmed.")}finally{clear()}});
 $("switchAccount").onclick=()=>$("logout").click();
 function updateEstimate(){const n=Number($("pages").value);$("estimate").textContent=Number.isInteger(n)&&n>=1&&n<=100000?"Standard estimate: "+new Intl.NumberFormat("en-IE",{style:"currency",currency:"EUR"}).format(n*2)+" · Subject to review.":"Enter a valid page count."}
 $("pages").addEventListener("input",updateEstimate);$("newJob").onclick=()=>{$("newJobPanel").hidden=false;updateEstimate();$("newJobPanel").scrollIntoView({block:"start"});$("doc").focus()};$("closeJob").onclick=()=>{$("newJobPanel").hidden=true;$("newJob").focus()};$("refreshCustomer").onclick=async()=>{if(!token)return;$("refreshCustomer").disabled=true;try{await loadJobs();status("Jobs refreshed.")}catch{status("Could not refresh jobs. Sign in again if needed.")}finally{$("refreshCustomer").disabled=false}};
+
+resumeCheckoutReturn();
 </script><script>(() => {
   const eye = '<svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
   const hiddenEye = '<svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18M10.6 5.1A12 12 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.3 6.3C3.5 8.5 2 12 2 12s3.5 7 10 7a10 10 0 0 0 4.1-.9M10 10a3 3 0 0 0 4 4"/></svg>';
