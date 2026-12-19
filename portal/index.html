@@ -13,8 +13,7 @@ main{max-width:1450px}.customer-workspace{display:grid;grid-template-columns:205
 "use strict";
 const base="https://cfykbsdjjcqxegopubbm.supabase.co",key="sb_publishable_BaeW_yBhcvxqk9-oDkcSaA_2riEIGhU",$=id=>document.getElementById(id);
 let token=null;
-const returnState=new URLSearchParams(location.search).get("payment");
-if(returnState==="return"||returnState==="cancelled"){history.replaceState(null,"",location.pathname);document.getElementById("status").textContent=returnState==="return"?"Returned from Stripe. Sign in to check whether payment is confirmed.":"Checkout cancelled. Sign in to view your quotation and payment status.";}
+// Preserve Stripe's return marker until the authenticated checkout-resume handler runs.
 
 const status=t=>{$("status").textContent=t};
 async function request(path,method="GET",body){const h={apikey:key};if(token)h.Authorization="Bearer "+token;if(body!==undefined)h["Content-Type"]="application/json";const r=await fetch(base+path,{method,headers:h,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});if(!r.ok)throw Error("Request failed ("+r.status+").");if(r.status===204||r.headers.get("content-length")==="0")return null;const t=await r.text();return t?JSON.parse(t):null}
@@ -124,7 +123,7 @@ async function resumeCheckoutReturn(){
  if(!saved||!returnJob||typeof saved.token!=="string"||!Number.isFinite(saved.until)||saved.until<Date.now()){
   status("Sign in to check your payment and continue to your documents.");return;
  }
- $("submit").disabled=true;status("Returning securely from Stripe…");
+ $("login").hidden=true;$("submit").disabled=true;status("Returning securely from Stripe…");
  try{token=saved.token;const user=await request("/auth/v1/user");await finishCustomerSignIn(user);
  status(mode==="cancelled"?"Checkout cancelled. Check your payment status before retrying.":"Checking your payment with Stripe. Document upload unlocks only after verification.");
  const url=new URL(location.href);url.searchParams.delete("payment");history.replaceState(null,"",url);
